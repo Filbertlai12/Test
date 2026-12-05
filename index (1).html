@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Risk Labs API Probe (read-only)</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#0f1115;color:#e8e8e8;max-width:760px;margin:auto}
+  h1{font-size:20px;margin:0 0 4px}
+  p.sub{color:#9aa0a6;font-size:13px;margin:0 0 16px}
+  label{display:block;font-size:13px;color:#9aa0a6;margin:12px 0 4px}
+  input,textarea,select{width:100%;box-sizing:border-box;background:#1a1d24;color:#e8e8e8;border:1px solid #333;border-radius:8px;padding:10px;font-size:14px;font-family:ui-monospace,monospace}
+  textarea{min-height:70px}
+  button{background:#1f7a4d;color:#fff;border:0;border-radius:8px;padding:12px 14px;font-size:14px;margin:8px 8px 0 0}
+  button.alt{background:#2a2f3a}
+  .card{background:#161920;border:1px solid #2a2f3a;border-radius:10px;padding:12px;margin-top:16px}
+  .card h2{font-size:15px;margin:0 0 4px}
+  .card .d{font-size:12px;color:#9aa0a6;margin-bottom:6px}
+  pre{white-space:pre-wrap;word-break:break-all;background:#0b0d11;border-radius:8px;padding:10px;font-size:12px;max-height:340px;overflow:auto;margin:8px 0 0}
+  .ok{color:#4ade80}.bad{color:#f87171}
+  .warn{background:#2a2410;border:1px solid #6b5a14;border-radius:8px;padding:10px;font-size:13px;margin-top:12px}
+</style>
+</head>
+<body>
+<h1>Risk Labs API Probe</h1>
+<p class="sub">Read-only. Signs nothing. Moves no funds. It only asks the API questions and shows the raw answers.</p>
+
+<label>Your proposer wallet address (0x...)</label>
+<input id="addr" placeholder="0x..." autocapitalize="off" autocomplete="off">
+
+<label>Market identifiers, one per line (Polymarket slug or question ID). Use 2 open V2 markets.</label>
+<textarea id="ids" placeholder="market-slug-one&#10;market-slug-two" autocapitalize="off"></textarea>
+
+<label>Outcome used for the single-market test</label>
+<select id="outcome"><option>p1</option><option>p2</option><option>p3</option></select>
+
+<div class="warn">Test 1 and 2 need only the wallet address. Tests 3 and 4 need the identifiers. Nothing here asks your wallet to sign.</div>
+
+<div class="card">
+  <h2>Test 1. Direct browser call (CORS check)</h2>
+  <div class="d">GET eligibility straight from this page to api.risklabs.co. If this fails with a network or CORS error, the proxy is needed.</div>
+  <button id="t1">Run test 1</button><pre id="o1"></pre>
+</div>
+
+<div class="card">
+  <h2>Test 2. Same call through our proxy</h2>
+  <div class="d">Same request via /api/proxy on this site.</div>
+  <button id="t2">Run test 2</button><pre id="o2"></pre>
+</div>
+
+<div class="card">
+  <h2>Test 3. Single signing-data (first identifier)</h2>
+  <div class="d">Asks the server for the typed data of one market. Look for the market's outcomes and the typed_data structure.</div>
+  <button id="t3">Run test 3</button><pre id="o3"></pre>
+</div>
+
+<div class="card">
+  <h2>Test 4. Batch signing-data (all identifiers)</h2>
+  <div class="d">Tries both batch paths: /v1/proposals/batch/signing-data and /propose/batch/signing-data. Look for any BatchWitness or one shared signature structure.</div>
+  <button id="t4">Run test 4</button><pre id="o4"></pre>
+</div>
+
+<div class="card">
+  <h2>Custom request (through proxy)</h2>
+  <div class="d">For follow-up probing without changing code. Path must start with /v1/ or /propose/.</div>
+  <select id="cm"><option>GET</option><option>POST</option></select>
+  <input id="cp" placeholder="/v1/proposals/eligibility/0x...">
+  <textarea id="cb" placeholder="JSON body for POST (optional)"></textarea>
+  <button id="t5">Send</button><pre id="o5"></pre>
+</div>
+
+<button class="alt" id="copyAll">Copy all results</button>
+<span id="copied" class="ok"></span>
+
+<script>
+const API = "https://api.risklabs.co";
+const VERSION = {api:"v1",schema:"signed-proposal-v1",witness:"permit2-signed-proposer-v1"};
+const $ = (id)=>document.getElementById(id);
+const log = {};
+
+function addr(){ const a=$("addr").value.trim().toLowerCase(); if(!/^0x[0-9a-f]{40}$/.test(a)) throw new Error("Enter a valid wallet address first"); return a; }
+function ids(){ const l=$("ids").value.split("\n").map(s=>s.trim()).filter(Boolean); if(!l.length) throw new Error("Enter at least one identifier"); return l; }
+function rand64(){ const b=new BigUint64Array(1); crypto.getRandomValues(b); return b[0].toString(); }
+function show(n, title, obj){
+  const txt = typeof obj==="string"? obj : JSON.stringify(obj,null,2);
+  log[n]=title+"\n"+txt;
+  $("o"+n).textContent = txt;
+}
+async function viaProxy(method, path, body){
+  const url = "/api/proxy?url="+encodeURIComponent(API+path);
+  const init = {method, headers:{}};
+  if(method==="POST"){ init.headers["content-type"]="application/json"; init.body=JSON.stringify(body||{}); }
+  const r = await fetch(url, init);
+  const t = await r.text();
+  let j; try{ j=JSON.parse(t);}catch(e){ j=t; }
+  return {status:r.status, retryAfter:r.headers.get("retry-after"), body:j};
+}
+function wrap(n, title, fn){
+  $("t"+n).onclick = async ()=>{
+    $("o"+n).textContent="running...";
+    try{ show(n,title, await fn()); }
+    catch(e){ show(n,title,{error:String(e.message||e), hint:"Network/CORS errors usually show as 'Failed to fetch'"}); }
+  };
+}
+
+wrap(1,"TEST 1 direct", async ()=>{
+  const r = await fetch(API+"/v1/proposals/eligibility/"+addr());
+  const t = await r.text(); let j; try{ j=JSON.parse(t);}catch(e){ j=t; }
+  return {result:"DIRECT CALL WORKED (CORS allowed)", status:r.status, body:j};
+});
+wrap(2,"TEST 2 proxy", async ()=> viaProxy("GET","/v1/proposals/eligibility/"+addr()));
+wrap(3,"TEST 3 single signing-data", async ()=>{
+  const id = ids()[0];
+  const body = { version:VERSION, proposer:addr(), outcome:$("outcome").value, max_payment:"0",
+    permit:{ amount:"500000000", nonce:rand64(), deadline:String(Math.floor(Date.now()/1000)+1800) } };
+  return viaProxy("POST","/v1/proposals/"+encodeURIComponent(id)+"/signing-data", body);
+});
+wrap(4,"TEST 4 batch signing-data", async ()=>{
+  const body = { identifiers: ids() };
+  const a = await viaProxy("POST","/v1/proposals/batch/signing-data", body);
+  const b = await viaProxy("POST","/propose/batch/signing-data", body);
+  return { "/v1/proposals/batch/signing-data": a, "/propose/batch/signing-data": b };
+});
+wrap(5,"CUSTOM", async ()=>{
+  const m=$("cm").value, p=$("cp").value.trim();
+  if(!p.startsWith("/v1/") && !p.startsWith("/propose/")) throw new Error("Path must start with /v1/ or /propose/");
+  let body; if(m==="POST"){ const t=$("cb").value.trim(); body = t? JSON.parse(t):{}; }
+  return viaProxy(m,p,body);
+});
+
+$("copyAll").onclick = async ()=>{
+  const text = Object.keys(log).sort().map(k=>log[k]).join("\n\n=====\n\n") || "no results yet";
+  try{ await navigator.clipboard.writeText(text); $("copied").textContent=" copied"; }
+  catch(e){ $("copied").textContent=" copy failed, long-press the result text instead"; }
+};
+</script>
+</body>
+</html>
