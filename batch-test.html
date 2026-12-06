@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V2 Batch Test (read-only)</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --txt:#e8eaf0; --mut:#8b93a7; --acc:#4f8cff; --ok:#3ecf8e; --bad:#ff5d5d; --warn:#f5b942; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; padding:12px 12px 110px; }
+  h1 { font-size:18px; margin:4px 0 2px; }
+  .sub { color:var(--mut); font-size:13px; margin-bottom:12px; }
+  .banner { background:#1d2a1f; border:1px solid #2f4a35; color:#b8e6c4; border-radius:10px; padding:8px 10px; font-size:13px; margin-bottom:12px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  label { display:block; font-size:12px; color:var(--mut); margin:8px 0 4px; }
+  input[type=text] { width:100%; background:#0f1115; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:14px; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:10px; padding:11px 14px; font-size:15px; font-weight:600; }
+  button.sec { background:#2a2f3a; }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .ev { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; margin-bottom:10px; }
+  .ev h2 { font-size:15px; margin:0 0 2px; }
+  .ev .meta { color:var(--mut); font-size:12px; margin-bottom:6px; }
+  .mk { border-top:1px solid var(--line); padding:8px 0; }
+  .mk .t { font-size:14px; margin-bottom:6px; }
+  .mk .typ { color:var(--mut); font-size:12px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  .chip { background:#232834; border:1px solid var(--line); color:var(--txt); border-radius:999px; padding:9px 13px; font-size:14px; font-weight:500; }
+  .chip.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .bar { position:fixed; left:0; right:0; bottom:0; background:#12151c; border-top:1px solid var(--line); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:10px; align-items:center; justify-content:space-between; }
+  .bar .cnt { font-size:14px; }
+  .bar .cnt small { color:var(--mut); display:block; }
+  .chk { font-size:13px; padding:2px 0; word-break:break-word; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .mkres { border-top:1px solid var(--line); padding:8px 0; }
+  .mkres b { display:block; font-size:14px; }
+  pre { background:#0f1115; border:1px solid var(--line); border-radius:8px; padding:8px; font-size:11px; overflow:auto; max-height:260px; white-space:pre-wrap; word-break:break-all; }
+  details { margin-top:8px; }
+  summary { color:var(--mut); font-size:13px; }
+  .note { color:var(--mut); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>V2 Batch Test</h1>
+<div class="sub">Read-only. Lists open V2 markets, checks them, and asks the server for the one-signature batch data. It has no wallet code: it cannot sign or send anything.</div>
+<div class="banner">Nothing here signs, approves or spends. The batch request only asks the server to build the data a wallet would later sign.</div>
+
+<div class="panel">
+  <label for="addr">Your proposer wallet</label>
+  <input id="addr" type="text" value="0xc353812032a2d74bc2d8a06058104a2e526e790f" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <label for="q">Search (optional, e.g. a team or event word)</label>
+  <input id="q" type="text" placeholder="leave empty for the newest open markets" autocomplete="off">
+  <div class="row">
+    <button id="load">Load open V2 markets</button>
+    <button id="more" class="sec" disabled>Next page</button>
+  </div>
+  <div class="note" id="loadinfo" style="margin-top:8px"></div>
+</div>
+
+<div id="markets"></div>
+
+<div id="results" style="display:none" class="panel">
+  <b>Results</b>
+  <div id="resbody"></div>
+  <div class="row"><button id="copy" class="sec">Copy all results</button></div>
+</div>
+
+<div class="bar">
+  <div class="cnt"><span id="selcount">0 selected</span><small id="selsum">0 USDC.e total bond</small></div>
+  <button id="run" disabled>Run checks</button>
+</div>
+
+<script>
+// Keccak-256 (Ethereum flavour, 0x01 padding), BigInt lanes. Input: Uint8Array. Output: "0x" hex.
+(function (root) {
+  var M = (1n << 64n) - 1n;
+  var RC = [
+    0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
+    0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
+    0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
+    0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
+    0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
+    0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n
+  ];
+  var ROTC = [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44];
+  var PILN = [10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1];
+  function rotl(x, n) { var b = BigInt(n); return ((x << b) | (x >> (64n - b))) & M; }
+  function permute(st) {
+    var bc = new Array(5), r, i, j, t, b0;
+    for (r = 0; r < 24; r++) {
+      for (i = 0; i < 5; i++) bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+      for (i = 0; i < 5; i++) {
+        t = bc[(i + 4) % 5] ^ rotl(bc[(i + 1) % 5], 1);
+        for (j = 0; j < 25; j += 5) st[j + i] ^= t;
+      }
+      t = st[1];
+      for (i = 0; i < 24; i++) {
+        j = PILN[i]; b0 = st[j]; st[j] = rotl(t, ROTC[i]); t = b0;
+      }
+      for (j = 0; j < 25; j += 5) {
+        for (i = 0; i < 5; i++) bc[i] = st[j + i];
+        for (i = 0; i < 5; i++) st[j + i] ^= ((M ^ bc[(i + 1) % 5]) & bc[(i + 2) % 5]);
+      }
+      st[0] ^= RC[r];
+    }
+  }
+  function keccak256(bytes) {
+    var rate = 136, len = bytes.length;
+    var padLen = len + (rate - (len % rate));
+    var p = new Uint8Array(padLen);
+    p.set(bytes);
+    p[len] = 0x01;
+    p[padLen - 1] |= 0x80;
+    var st = new Array(25).fill(0n), off, i, k, lane;
+    for (off = 0; off < padLen; off += rate) {
+      for (i = 0; i < rate / 8; i++) {
+        lane = 0n;
+        for (k = 7; k >= 0; k--) lane = (lane << 8n) | BigInt(p[off + 8 * i + k]);
+        st[i] ^= lane;
+      }
+      permute(st);
+    }
+    var out = "0x";
+    for (i = 0; i < 4; i++) {
+      for (k = 0; k < 8; k++) out += ((st[i] >> BigInt(8 * k)) & 0xffn).toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+  root.keccak256 = keccak256;
+  if (typeof module !== "undefined" && module.exports) module.exports = { keccak256: keccak256 };
+})(typeof window !== "undefined" ? window : globalThis);
+
+</script>
+<script>
+(function(){
+"use strict";
+var V2_REQUESTER = "0x53703dd6129d723066b6362510e5ae2fecd48218";
+var PERMIT2 = "0x000000000022d473030f116ddee9f6b43ac78ba3";
+var SIGNED_PROPOSER = "0x632da7ecad445c090dafe1b03c24c113bd0edd13";
+var USDC = "0x2791bca1f2de4661ed88a30c99a7a9449aa84174";
+var ORACLE = "0x2c0367a9db231ddebd88a94b4f6461a6e47c58b1";
+var YESNO = "0x5945535f4f525f4e4f5f51554552590000000000000000000000000000000000";
+var LIST_HOST = "https://oracle.api.otb.uma.xyz/requests";
+var API = "https://api.risklabs.co";
+
+var $ = function(id){ return document.getElementById(id); };
+var items = new Map();      // question_id -> list item
+var order = [];             // question_id order as loaded
+var selection = new Map();  // question_id -> price string
+var page = 0, hasMore = false, skipped = 0;
+var LOG = [];
+
+function log(s){ LOG.push(s); }
+function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; }
+function proxyUrl(u){ return "/api/proxy?url=" + encodeURIComponent(u); }
+async function http(method, url, body){
+  var init = { method: method, headers: {} };
+  if(body !== undefined){ init.headers["content-type"]="application/json"; init.body = JSON.stringify(body); }
+  var r = await fetch(proxyUrl(url), init);
+  var t = await r.text(), j = null;
+  try { j = JSON.parse(t); } catch(e){}
+  return { status:r.status, text:t, json:j, left:r.headers.get("x-ratelimit-remaining") };
+}
+function rand64(){ var b=new BigUint64Array(1); crypto.getRandomValues(b); return b[0].toString(); }
+function hexToBytes(h){
+  h = String(h||"").toLowerCase(); if(h.indexOf("0x")===0) h=h.slice(2);
+  if(h.length%2 || /[^0-9a-f]/.test(h)) throw new Error("not valid hex");
+  var o = new Uint8Array(h.length/2); for(var i=0;i<o.length;i++) o[i]=parseInt(h.substr(2*i,2),16); return o;
+}
+function priceFromValue(v){ return (BigInt(Math.round(Number(v)*1e6)) * 1000000000000n).toString(); }
+function lc(s){ return String(s||"").toLowerCase(); }
+function findKey(o, key){
+  if(o===null || typeof o!=="object") return undefined;
+  if(Object.prototype.hasOwnProperty.call(o,key)) return o[key];
+  var ks = Object.keys(o);
+  for(var i=0;i<ks.length;i++){ var r=findKey(o[ks[i]],key); if(r!==undefined) return r; }
+  return undefined;
+}
+
+/* ---------- list ---------- */
+function listUrl(p){
+  var q = $("q").value.trim();
+  return LIST_HOST + "?include_total=false&status=request_open&visible_integrations=polymarket&sort_by=request_time&sort_order=desc&page=" + p + "&page_size=50&include_polymarket_v2=true" + (q ? "&q=" + encodeURIComponent(q) : "");
+}
+async function loadPage(p){
+  $("load").disabled = true; $("more").disabled = true;
+  $("loadinfo").textContent = "Loading page " + p + "...";
+  try {
+    var r = await http("GET", listUrl(p));
+    if(r.status !== 200 || !r.json || !Array.isArray(r.json.items)){
+      $("loadinfo").textContent = "List failed: HTTP " + r.status + " " + r.text.slice(0,200);
+      return;
+    }
+    var added = 0;
+    r.json.items.forEach(function(it){
+      var ok = lc(it.requester)===V2_REQUESTER && it.polymarket_v2_request_id && Array.isArray(it.outcomes) && it.outcomes.length>0 && it.open_for_proposal===true;
+      if(!ok){ skipped++; return; }
+      if(!items.has(it.question_id)){ items.set(it.question_id, it); order.push(it.question_id); added++; }
+    });
+    page = p; hasMore = !!r.json.has_more;
+    $("loadinfo").textContent = "Page " + p + ": +" + added + " V2 markets (" + items.size + " loaded, " + skipped + " skipped as not V2/not open). Rate limit left: " + (r.left||"?");
+    render();
+  } catch(e){
+    $("loadinfo").textContent = "List error: " + e.message;
+  } finally {
+    $("load").disabled = false; $("more").disabled = !hasMore;
+  }
+}
+$("load").onclick = function(){ items.clear(); order.length=0; selection.clear(); skipped=0; page=0; render(); updateBar(); loadPage(1); };
+$("more").onclick = function(){ loadPage(page+1); };
+
+/* ---------- render ---------- */
+function render(){
+  var host = $("markets"); host.textContent = "";
+  var groups = new Map();
+  order.forEach(function(qid){
+    var it = items.get(qid), key = it.event_slug || it.event_title || "other";
+    if(!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  });
+  groups.forEach(function(list){
+    var ev = el("div","ev");
+    ev.appendChild(el("h2","", list[0].event_title || list[0].event_slug || "Event"));
+    ev.appendChild(el("div","meta", list.length + " open market" + (list.length>1?"s":"")));
+    list.forEach(function(it){
+      var mk = el("div","mk");
+      var t = el("div","t", it.title || it.market_slug);
+      if(it.sports_market_type){ t.appendChild(document.createTextNode(" ")); t.appendChild(el("span","typ","· " + it.sports_market_type)); }
+      mk.appendChild(t);
+      var chips = el("div","chips");
+      it.outcomes.forEach(function(o){
+        var b = el("button","chip" + (selection.get(it.question_id)===o.price ? " on":""), o.label);
+        b.onclick = function(){
+          if(selection.get(it.question_id)===o.price) selection.delete(it.question_id); else selection.set(it.question_id, o.price);
+          render(); updateBar();
+        };
+        chips.appendChild(b);
+      });
+      mk.appendChild(chips);
+      ev.appendChild(mk);
+    });
+    host.appendChild(ev);
+  });
+  updateBar();
+}
+function updateBar(){
+  var n = selection.size;
+  $("selcount").textContent = n + " selected";
+  $("selsum").textContent = (n*500) + " USDC.e total bond (approx)";
+  $("run").disabled = n===0;
+}
+
+/* ---------- checks ---------- */
+function mark(kind, text){ return { kind:kind, text:text }; }
+async function checkMarket(qid, price, proposer){
+  var it = items.get(qid), checks = [], out = { it:it, price:price, checks:checks, ctx:null, ok:false };
+  var url = API + "/v1/proposals/" + qid + "/context?requester=" + it.requester + "&request_id=" + it.polymarket_v2_request_id + "&request_timestamp=" + it.request_timestamp;
+  var r = await http("GET", url);
+  log("CONTEXT " + qid + " -> HTTP " + r.status + "\n" + r.text);
+  if(r.status !== 200 || !r.json){ checks.push(mark("bad","context call failed: HTTP " + r.status + " " + r.text.slice(0,160))); return out; }
+  var c = r.json; out.ctx = c;
+  var raw = c.request && c.request.ancillary_data, bytes;
+  try { bytes = hexToBytes(raw); } catch(e){ checks.push(mark("bad","ancillary_data is not valid hex")); return out; }
+  var h = keccak256(bytes);
+  checks.push(mark(h===lc(it.question_id) ? "ok":"bad", "keccak(raw ancillary) = list question_id" + (h===lc(it.question_id) ? "" : " (got " + h + ")")));
+  checks.push(mark(lc(c.question_id)===lc(it.question_id) ? "ok":"bad", "context question_id matches list"));
+  checks.push(mark(lc(c.request && c.request.requester)===V2_REQUESTER ? "ok":"bad", "requester is the V2 requester"));
+  checks.push(mark(lc(c.native_scope && c.native_scope.request_id)===lc(it.polymarket_v2_request_id) ? "ok":"bad", "request_id matches list"));
+  checks.push(mark(String(c.request && c.request.timestamp)===String(it.request_timestamp) ? "ok":"bad", "request timestamp matches list"));
+  checks.push(mark(lc(c.request && c.request.oracle)===ORACLE ? "ok":"bad", "oracle is the expected oracle"));
+  checks.push(mark(lc(c.request && c.request.identifier && c.request.identifier.raw)===YESNO ? "ok":"bad", "identifier is YES_OR_NO_QUERY"));
+  var allowed = (c.price && c.price.allowed_values) || [];
+  checks.push(mark(allowed.indexOf(price)>=0 ? "ok":"bad", "chosen price " + price + " is an allowed value"));
+  checks.push(mark(c.bond && lc(c.bond.token)===USDC && String(c.bond.required_bond)==="500000000" ? "ok":"bad", "bond is 500 USDC.e"));
+  checks.push(mark(c.contracts && lc(c.contracts.permit2)===PERMIT2 && lc(c.contracts.signed_proposer)===SIGNED_PROPOSER ? "ok":"bad", "Permit2 and SignedProposer addresses as expected"));
+  checks.push(mark(c.signing && Number(c.signing.chain_id)===137 ? "ok":"bad", "chain is Polygon (137)"));
+  // labels: list vs the market's own raw text
+  var text = "", res = null;
+  try { text = new TextDecoder("utf-8", {fatal:false}).decode(bytes); } catch(e){}
+  try { res = JSON.parse(text).res_data; } catch(e){}
+  if(!Array.isArray(res)){
+    var m = /"res_data"\s*:\s*(\[\[[\s\S]*?\]\])/.exec(text);
+    if(m){ try { res = JSON.parse(m[1]); } catch(e){} }
+  }
+  if(!Array.isArray(res)){
+    checks.push(mark("bad","could not read res_data from the raw text, labels cannot be verified"));
+  } else {
+    var byPrice = {};
+    res.forEach(function(p){ byPrice[priceFromValue(p[0])] = p[1]; });
+    var mism = [];
+    it.outcomes.forEach(function(o){ if(byPrice[o.price] !== o.label) mism.push(o.label + " @" + o.price); });
+    checks.push(mark(mism.length===0 ? "ok":"bad", mism.length===0 ? "all outcome labels match the raw text" : "label mismatch: " + mism.join("; ")));
+    var chosenRaw = byPrice[price];
+    var chosenList = (it.outcomes.filter(function(o){return o.price===price;})[0]||{}).label;
+    checks.push(mark(chosenRaw!==undefined && chosenRaw===chosenList ? "ok":"bad", "chosen answer: " + (chosenRaw===undefined ? "not in raw text" : chosenRaw)));
+    out.rawLabel = chosenRaw;
+  }
+  out.ok = checks.every(function(x){ return x.kind==="ok"; });
+  return out;
+}
+
+function addRes(parent, kind, text){ parent.appendChild(el("div","chk "+kind, (kind==="ok"?"✅ ":kind==="bad"?"❌ ":"⚠️ ") + text)); }
+
+$("run").onclick = async function(){
+  var proposer = lc($("addr").value.trim());
+  if(!/^0x[0-9a-f]{40}$/.test(proposer)){ alert("Enter a valid wallet address"); return; }
+  $("run").disabled = true; LOG = [];
+  var box = $("resbody"); box.textContent = ""; $("results").style.display = "block";
+  box.appendChild(el("div","note","Running... (read-only)"));
+  try {
+    var picks = Array.from(selection.entries());
+    var results = [];
+    for(var i=0;i<picks.length;i++){
+      results.push(await checkMarket(picks[i][0], picks[i][1], proposer));
+    }
+    box.textContent = "";
+    results.forEach(function(r){
+      var d = el("div","mkres");
+      var label = r.rawLabel || ((r.it.outcomes.filter(function(o){return o.price===r.price;})[0]||{}).label) || "?";
+      d.appendChild(el("b","", (r.it.event_title||"") + " — " + r.it.title));
+      d.appendChild(el("div","chk", "Answer: " + label + "  (price " + r.price + ")"));
+      r.checks.forEach(function(c){ addRes(d, c.kind, c.text); });
+      box.appendChild(d);
+    });
+    var allOk = results.length>0 && results.every(function(r){ return r.ok; });
+    var head = el("div","mkres"); head.appendChild(el("b","","One-signature batch request"));
+    box.appendChild(head);
+    if(!allOk){
+      addRes(head,"warn","Skipped: fix the failing checks above first. Nothing was sent to the batch route.");
+    } else {
+      var total = results.reduce(function(a,r){ return a + BigInt(r.ctx.bond.required_bond); }, 0n);
+      var nonce = rand64(), deadline = Math.floor(Date.now()/1000) + 1800;
+      var body = {
+        proposer: proposer,
+        token: results[0].ctx.bond.token,
+        permit: { amount: total.toString(), nonce: nonce, deadline: deadline },
+        requests: results.map(function(r){
+          var c = r.ctx;
+          return {
+            question_id: c.question_id,
+            requester: c.request.requester,
+            identifier: c.request.identifier.raw,
+            timestamp: Number(c.request.timestamp),
+            ancillary_data: c.request.ancillary_data,
+            proposed_price: r.price,
+            max_amount: c.bond.required_bond,
+            native_scope: { requester: c.native_scope.requester, request_id: c.native_scope.request_id, request_timestamp: c.native_scope.request_timestamp }
+          };
+        })
+      };
+      log("BATCH REQUEST BODY\n" + JSON.stringify(body));
+      var br = await http("POST", API + "/v1/proposals/bundles/signing-data", body);
+      log("BATCH RESPONSE HTTP " + br.status + "\n" + br.text);
+      if(br.status !== 200 || !br.json){
+        addRes(head,"bad","Server answered HTTP " + br.status + ": " + br.text.slice(0,300));
+        if(br.status===401||br.status===403||br.status===404) addRes(head,"warn","This route may be closed to outside tools. Ask Risk Labs before trying anything else.");
+      } else {
+        var j = br.json, td = j.typed_data || {};
+        addRes(head,"ok","Server returned batch signing data (HTTP 200)");
+        var s = JSON.stringify(j).toLowerCase();
+        var missing = results.filter(function(r){ return s.indexOf(lc(r.ctx.request.ancillary_data))<0; }).length;
+        addRes(head, missing===0?"ok":"bad", missing===0 ? "every market's raw ancillary data appears in the returned data" : missing + " market(s) not found in returned data");
+        var reqs = j.requests || findKey(j,"requests");
+        if(Array.isArray(reqs)){
+          var okEntries = body.requests.every(function(mine){
+            var theirs = reqs.filter(function(x){ return lc(x.question_id)===lc(mine.question_id); })[0];
+            return theirs && String(theirs.proposed_price)===mine.proposed_price && String(theirs.max_amount)===mine.max_amount && lc(theirs.ancillary_data)===lc(mine.ancillary_data);
+          });
+          addRes(head, okEntries && reqs.length===body.requests.length ? "ok":"bad", "returned entries match ours (question, price, max amount, raw text)");
+        } else addRes(head,"warn","could not find the returned requests list");
+        var dom = td.domain || findKey(j,"domain") || {};
+        var msg = td.message || findKey(j,"message") || {};
+        var chain = Number(dom.chainId !== undefined ? dom.chainId : findKey(j,"chain_id"));
+        addRes(head, chain===137?"ok":"bad", "chain id " + chain);
+        if(dom.verifyingContract) addRes(head, lc(dom.verifyingContract)===PERMIT2?"ok":"bad", "signing contract is Permit2");
+        else addRes(head,"warn","domain contract not found");
+        var spender = findKey(msg,"spender"); addRes(head, spender===undefined?"warn":(lc(spender)===SIGNED_PROPOSER?"ok":"bad"), "spender " + (spender===undefined?"not found":(lc(spender)===SIGNED_PROPOSER?"is SignedProposer":spender)));
+        var perm = findKey(msg,"permitted"); var amt = perm && perm.amount;
+        addRes(head, amt===undefined?"warn":(String(amt)===total.toString()?"ok":"bad"), "token amount " + (amt===undefined?"not found":amt + " (expected " + total.toString() + ")"));
+        var nn = findKey(msg,"nonce"); addRes(head, nn===undefined?"warn":(String(nn)===nonce?"ok":"bad"), "nonce " + (nn===undefined?"not found":(String(nn)===nonce?"matches ours":"differs")));
+        var dl = findKey(msg,"deadline"); addRes(head, dl===undefined?"warn":(String(dl)===String(deadline)?"ok":"bad"), "deadline " + (dl===undefined?"not found":(String(dl)===String(deadline)?"matches ours":"differs")));
+        var props = findKey(msg,"proposals"); addRes(head, !Array.isArray(props)?"warn":(props.length===results.length?"ok":"bad"), "signed list has " + (Array.isArray(props)?props.length:"?") + " proposals (expected " + results.length + ")");
+        head.appendChild(el("div","note","Nothing was signed. A real tool would now show the review screen and ask your wallet for one signature."));
+      }
+    }
+    var dt = el("details"); dt.appendChild(el("summary","","Raw log (copy with the button)"));
+    dt.appendChild(el("pre","", LOG.join("\n\n").slice(0,6000) + (LOG.join("").length>6000 ? "\n...(cut here, the copy button has everything)" : "")));
+    box.appendChild(dt);
+  } catch(e){
+    box.textContent = ""; box.appendChild(el("div","chk bad","Error: " + e.message));
+  } finally {
+    $("run").disabled = selection.size===0;
+  }
+};
+$("copy").onclick = async function(){
+  var txt = $("resbody").innerText + "\n\n----- RAW LOG -----\n" + LOG.join("\n\n");
+  try { await navigator.clipboard.writeText(txt); $("copy").textContent = "Copied"; } catch(e){ $("copy").textContent = "Copy failed, long-press the text instead"; }
+  setTimeout(function(){ $("copy").textContent = "Copy all results"; }, 2500);
+};
+render();
+})();
+</script>
+</body>
+</html>
