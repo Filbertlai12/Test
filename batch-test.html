@@ -42,7 +42,7 @@
 </style>
 </head>
 <body>
-<h1>V2 Batch Test <span style="font-size:12px;color:var(--mut)">build 5</span></h1>
+<h1>V2 Batch Test <span style="font-size:12px;color:var(--mut)">build 6</span></h1>
 <div class="sub">Read-only. Lists open V2 markets, checks them, and asks the server for the one-signature batch data. It has no wallet code: it cannot sign or send anything.</div>
 <div class="banner">Nothing here signs, approves or spends. The batch request only asks the server to build the data a wallet would later sign.</div>
 
@@ -197,6 +197,7 @@ async function loadEvent(slug){
     left = r.left || left;
     r.json.items.forEach(function(it){
       if(lc(it.event_slug) !== slug){ why.otherEvent++; return; }
+      if(!Array.isArray(it.outcomes) && it.v2_rules && Array.isArray(it.v2_rules.outcomes)) it.outcomes = it.v2_rules.outcomes;
       var f = [];
       if(lc(it.requester) !== V2_REQUESTER) f.push("requester=" + it.requester);
       if(!it.polymarket_v2_request_id) f.push("v2_request_id=" + it.polymarket_v2_request_id);
