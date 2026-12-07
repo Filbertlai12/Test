@@ -42,7 +42,7 @@
 </style>
 </head>
 <body>
-<h1>V2 Batch Test</h1>
+<h1>V2 Batch Test <span style="font-size:12px;color:var(--mut)">build 5</span></h1>
 <div class="sub">Read-only. Lists open V2 markets, checks them, and asks the server for the one-signature batch data. It has no wallet code: it cannot sign or send anything.</div>
 <div class="banner">Nothing here signs, approves or spends. The batch request only asks the server to build the data a wallet would later sign.</div>
 
@@ -154,7 +154,7 @@ function log(s){ LOG.push(s); }
 function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; }
 function proxyUrl(u){ return "/api/proxy?url=" + encodeURIComponent(u); }
 async function http(method, url, body){
-  var init = { method: method, headers: {} };
+  var init = { method: method, headers: {}, cache: "no-store" };
   if(body !== undefined){ init.headers["content-type"]="application/json"; init.body = JSON.stringify(body); }
   var r = await fetch(proxyUrl(url), init);
   var t = await r.text(), j = null;
@@ -189,7 +189,7 @@ function listUrl(slug, p){
   return LIST_HOST + "?include_total=false&q=" + encodeURIComponent(slug) + "&include_polymarket_v2=true&page_size=100&page=" + p;
 }
 async function loadEvent(slug){
-  var why = { otherEvent:0, notV2:0, notOpen:0 }, kept = 0, pages = 0, hasMoreP = true, left = "?", err = "";
+  var why = { otherEvent:0, notV2:0, notOpen:0 }, firstBad = "", kept = 0, pages = 0, hasMoreP = true, left = "?", err = "";
   while(hasMoreP && pages < 5){
     pages++;
     var r = await http("GET", listUrl(slug, pages));
@@ -197,13 +197,18 @@ async function loadEvent(slug){
     left = r.left || left;
     r.json.items.forEach(function(it){
       if(lc(it.event_slug) !== slug){ why.otherEvent++; return; }
-      if(lc(it.requester) !== V2_REQUESTER || !it.polymarket_v2_request_id || !Array.isArray(it.outcomes) || it.outcomes.length===0){ why.notV2++; return; }
-      if(it.status !== "request_open" || it.open_for_proposal !== true){ why.notOpen++; return; }
+      var f = [];
+      if(lc(it.requester) !== V2_REQUESTER) f.push("requester=" + it.requester);
+      if(!it.polymarket_v2_request_id) f.push("v2_request_id=" + it.polymarket_v2_request_id);
+      if(!Array.isArray(it.outcomes)) f.push("outcomes=" + typeof it.outcomes);
+      else if(it.outcomes.length===0) f.push("outcomes empty");
+      if(f.length){ why.notV2++; if(!firstBad) firstBad = (it.title||"?") + " -> " + f.join(", "); return; }
+      if(it.status !== "request_open" || it.open_for_proposal !== true){ why.notOpen++; if(!firstBad) firstBad = (it.title||"?") + " -> status=" + it.status + ", open_for_proposal=" + it.open_for_proposal; return; }
       if(!items.has(it.question_id)){ items.set(it.question_id, it); order.push(it.question_id); kept++; }
     });
     hasMoreP = !!r.json.has_more && r.json.items.length > 0;
   }
-  return { slug:slug, kept:kept, why:why, pages:pages, err:err, left:left };
+  return { slug:slug, kept:kept, why:why, pages:pages, err:err, left:left, firstBad:firstBad };
 }
 $("load").onclick = async function(){
   var slugs = [];
@@ -215,7 +220,7 @@ $("load").onclick = async function(){
   try {
     for(var i=0;i<slugs.length;i++){
       var r = await loadEvent(slugs[i]);
-      lines.push(r.slug + ": " + (r.err ? "FAILED " + r.err : r.kept + " open V2 market(s)") + "  [skipped: other event " + r.why.otherEvent + ", not V2 " + r.why.notV2 + ", not open " + r.why.notOpen + "; pages " + r.pages + "; rate limit left " + r.left + "]");
+      lines.push(r.slug + ": " + (r.err ? "FAILED " + r.err : r.kept + " open V2 market(s)") + "  [skipped: other event " + r.why.otherEvent + ", not V2 " + r.why.notV2 + ", not open " + r.why.notOpen + "; pages " + r.pages + "; rate limit left " + r.left + "]" + (r.firstBad ? "\n   first rejected: " + r.firstBad : ""));
       render();
     }
     $("loadinfo").textContent = items.size + " open V2 market(s) loaded from " + slugs.length + " link(s).";
