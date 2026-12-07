@@ -13,6 +13,7 @@
   .banner { background:#1d2a1f; border:1px solid #2f4a35; color:#b8e6c4; border-radius:10px; padding:8px 10px; font-size:13px; margin-bottom:12px; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
   label { display:block; font-size:12px; color:var(--mut); margin:8px 0 4px; }
+  textarea { width:100%; background:#0f1115; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:13px; font-family:ui-monospace,Menlo,monospace; }
   input[type=text] { width:100%; background:#0f1115; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:10px; font-size:14px; }
   button { background:var(--acc); color:#fff; border:0; border-radius:10px; padding:11px 14px; font-size:15px; font-weight:600; }
   button.sec { background:#2a2f3a; }
@@ -48,14 +49,13 @@
 <div class="panel">
   <label for="addr">Your proposer wallet</label>
   <input id="addr" type="text" value="0xc353812032a2d74bc2d8a06058104a2e526e790f" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <label for="q">Search (optional, e.g. a team or event word)</label>
-  <input id="q" type="text" placeholder="leave empty for the newest open markets" autocomplete="off">
+  <label for="links">Polymarket links (one per line, any events)</label>
+  <textarea id="links" rows="4" placeholder="https://polymarket.com/esports/cs2/cct-europe/cs2-js1-lt-2026-12-07" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
   <div class="row">
-    <button id="load">Load open V2 markets</button>
-    <button id="more" class="sec" disabled>Next page</button>
+    <button id="load">Load markets</button>
   </div>
   <div class="note" id="loadinfo" style="margin-top:8px"></div>
-  <pre id="diag" style="margin-top:8px;max-height:200px"></pre>
+  <pre id="diag" style="margin-top:8px;max-height:200px;display:none"></pre>
 </div>
 
 <div id="markets"></div>
@@ -148,8 +148,7 @@ var $ = function(id){ return document.getElementById(id); };
 var items = new Map();      // question_id -> list item
 var order = [];             // question_id order as loaded
 var selection = new Map();  // question_id -> price string
-var page = 0, hasMore = false, skipped = 0;
-var LOG = [], DIAG = "";
+var LOG = [];
 
 function log(s){ LOG.push(s); }
 function el(tag, cls, text){ var e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; }
@@ -179,45 +178,54 @@ function findKey(o, key){
 }
 
 /* ---------- list ---------- */
-function listUrl(p){
-  var q = $("q").value.trim();
-  return LIST_HOST + "?include_total=false&status=request_open&visible_integrations=polymarket&sort_by=request_time&sort_order=desc&page=" + p + "&page_size=50&include_polymarket_v2=true" + (q ? "&q=" + encodeURIComponent(q) : "");
+function slugFromLine(line){
+  line = line.trim(); if(!line) return "";
+  var path = line;
+  try { path = new URL(line).pathname; } catch(e){ path = line.split("?")[0].split("#")[0]; }
+  var parts = path.split("/").filter(Boolean);
+  return parts.length ? decodeURIComponent(parts[parts.length-1]).toLowerCase() : "";
 }
-async function loadPage(p){
-  $("load").disabled = true; $("more").disabled = true;
-  $("loadinfo").textContent = "Loading page " + p + "...";
-  try {
-    var r = await http("GET", listUrl(p));
-    if(r.status !== 200 || !r.json || !Array.isArray(r.json.items)){
-      $("loadinfo").textContent = "List failed: HTTP " + r.status + " " + r.text.slice(0,200);
-      return;
-    }
-    var added = 0, why = {requester:0, noV2id:0, noOutcomes:0, notOpen:0}, reqs = {}, sample = null;
+function listUrl(slug, p){
+  return LIST_HOST + "?include_total=false&q=" + encodeURIComponent(slug) + "&include_polymarket_v2=true&page_size=100&page=" + p;
+}
+async function loadEvent(slug){
+  var why = { otherEvent:0, notV2:0, notOpen:0 }, kept = 0, pages = 0, hasMoreP = true, left = "?", err = "";
+  while(hasMoreP && pages < 5){
+    pages++;
+    var r = await http("GET", listUrl(slug, pages));
+    if(r.status !== 200 || !r.json || !Array.isArray(r.json.items)){ err = "HTTP " + r.status + " " + r.text.slice(0,120); break; }
+    left = r.left || left;
     r.json.items.forEach(function(it){
-      var rq = lc(it.requester); reqs[rq] = (reqs[rq]||0)+1;
-      var bad = null;
-      if(rq !== V2_REQUESTER) bad = "requester";
-      else if(!it.polymarket_v2_request_id) bad = "noV2id";
-      else if(!Array.isArray(it.outcomes) || it.outcomes.length===0) bad = "noOutcomes";
-      else if(it.open_for_proposal !== true) bad = "notOpen";
-      if(bad){ why[bad]++; skipped++; if(!sample) sample = it; return; }
-      if(!items.has(it.question_id)){ items.set(it.question_id, it); order.push(it.question_id); added++; }
+      if(lc(it.event_slug) !== slug){ why.otherEvent++; return; }
+      if(lc(it.requester) !== V2_REQUESTER || !it.polymarket_v2_request_id || !Array.isArray(it.outcomes) || it.outcomes.length===0){ why.notV2++; return; }
+      if(it.status !== "request_open" || it.open_for_proposal !== true){ why.notOpen++; return; }
+      if(!items.has(it.question_id)){ items.set(it.question_id, it); order.push(it.question_id); kept++; }
     });
-    DIAG = "Skip reasons: wrong requester " + why.requester + ", no V2 request id " + why.noV2id + ", no outcomes " + why.noOutcomes + ", not open " + why.notOpen + "\n" +
-      "Requesters seen: " + Object.keys(reqs).map(function(k){ return k.slice(0,10) + "..×" + reqs[k]; }).join(", ") + "\n" +
-      (sample ? "First skipped: requester=" + sample.requester + " status=" + sample.status + " open_for_proposal=" + sample.open_for_proposal + " v2_request_id=" + sample.polymarket_v2_request_id + " outcomes=" + (Array.isArray(sample.outcomes)?sample.outcomes.length:sample.outcomes) + " title=" + sample.title : "") + "\nURL asked: " + listUrl(p);
-    $("diag").textContent = DIAG;
-    page = p; hasMore = !!r.json.has_more;
-    $("loadinfo").textContent = "Page " + p + ": +" + added + " V2 markets (" + items.size + " loaded, " + skipped + " skipped as not V2/not open). Rate limit left: " + (r.left||"?");
-    render();
-  } catch(e){
-    $("loadinfo").textContent = "List error: " + e.message;
-  } finally {
-    $("load").disabled = false; $("more").disabled = !hasMore;
+    hasMoreP = !!r.json.has_more && r.json.items.length > 0;
   }
+  return { slug:slug, kept:kept, why:why, pages:pages, err:err, left:left };
 }
-$("load").onclick = function(){ items.clear(); order.length=0; selection.clear(); skipped=0; page=0; render(); updateBar(); loadPage(1); };
-$("more").onclick = function(){ loadPage(page+1); };
+$("load").onclick = async function(){
+  var slugs = [];
+  $("links").value.split("\n").forEach(function(l){ var s = slugFromLine(l); if(s && slugs.indexOf(s)<0) slugs.push(s); });
+  if(!slugs.length){ $("loadinfo").textContent = "Paste at least one Polymarket link first."; return; }
+  items.clear(); order.length = 0; selection.clear(); render(); updateBar();
+  $("load").disabled = true; $("loadinfo").textContent = "Loading " + slugs.length + " event(s)...";
+  var lines = [];
+  try {
+    for(var i=0;i<slugs.length;i++){
+      var r = await loadEvent(slugs[i]);
+      lines.push(r.slug + ": " + (r.err ? "FAILED " + r.err : r.kept + " open V2 market(s)") + "  [skipped: other event " + r.why.otherEvent + ", not V2 " + r.why.notV2 + ", not open " + r.why.notOpen + "; pages " + r.pages + "; rate limit left " + r.left + "]");
+      render();
+    }
+    $("loadinfo").textContent = items.size + " open V2 market(s) loaded from " + slugs.length + " link(s).";
+  } catch(e){
+    $("loadinfo").textContent = "Error: " + e.message;
+  } finally {
+    $("diag").style.display = "block"; $("diag").textContent = lines.join("\n");
+    $("load").disabled = false;
+  }
+};
 
 /* ---------- render ---------- */
 function render(){
